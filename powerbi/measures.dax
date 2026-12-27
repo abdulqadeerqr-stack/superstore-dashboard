@@ -1,0 +1,18 @@
+-- Load data/superstore.csv into Power BI as a table named Orders and choose Remove Duplicates
+-- in Power Query (one order line is repeated). Then add these measures.
+-- Year on year needs a date table: Dates = CALENDAR(DATE(2014, 1, 1), DATE(2017, 12, 31)),
+-- marked as a date table and related to Orders[Order Date].
+
+Total Sales = SUM(Orders[Sales])
+
+Total Profit = SUM(Orders[Profit])
+
+Profit Margin = DIVIDE([Total Profit], [Total Sales])
+
+Order Count = DISTINCTCOUNT(Orders[Order ID])
+
+Average Order Value = DIVIDE([Total Sales], [Order Count])
+
+Sales Last Year = CALCULATE([Total Sales], SAMEPERIODLASTYEAR(Dates[Date]))
+
+Sales Growth = DIVIDE([Total Sales] - [Sales Last Year], [Sales Last Year])

@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Superstore sales dashboard</title>
+<style>
+:root { color-scheme: light dark; --page:#f6f6f6; --card:#fff; --ink:#191919; --muted:#666; --line:#e3e3e3; --blue:#257de0; --orange:#f47230; --red:#dc3c3d; }
+@media (prefers-color-scheme: dark) { :root { --page:#101010; --card:#191919; --ink:#efefef; --muted:#9c9c9c; --line:#333; --blue:#338ced; --orange:#e76624; --red:#eb6263; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--page); color:var(--ink); font:15px/1.45 system-ui, sans-serif; }
+main { max-width:1120px; margin:auto; padding:28px 16px 48px; }
+h1 { font-size:26px; margin:0 0 4px; }
+h2 { font-size:16px; margin:0 0 12px; }
+p { color:var(--muted); margin:0; }
+.bar { display:flex; flex-wrap:wrap; gap:12px; margin:20px 0; align-items:end; }
+.bar label { font-size:13px; color:var(--muted); }
+select, button { font:inherit; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:6px; padding:7px 10px; }
+select { display:block; margin-top:4px; }
+button { cursor:pointer; }
+button[aria-pressed=true] { background:var(--ink); color:var(--page); }
+:focus-visible { outline:2px solid var(--blue); outline-offset:2px; }
+.grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap:16px; }
+.tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:16px; margin-bottom:16px; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:18px; min-width:0; }
+.tile b { display:block; font-size:25px; }
+.row { display:grid; grid-template-columns:120px 1fr 74px; gap:10px; align-items:center; min-height:27px; }
+.row:hover { background:var(--page); }
+.track { position:relative; height:14px; }
+.fill { position:absolute; height:100%; background:var(--blue); border-radius:0 4px 4px 0; }
+.fill.loss { background:var(--red); border-radius:4px 0 0 4px; }
+.row span:last-child { text-align:right; font-variant-numeric:tabular-nums; }
+svg { display:block; width:100%; height:auto; overflow:visible; }
+svg text { fill:var(--muted); font-size:12px; }
+.key { display:inline-block; width:14px; height:3px; margin:0 6px 4px 12px; }
+details { margin-top:12px; color:var(--muted); font-size:13px; }
+table { border-collapse:collapse; margin-top:8px; }
+td, th { padding:3px 16px 3px 0; text-align:left; }
+@media (max-width: 600px) { svg text { font-size:17px; } }
+#tip { position:fixed; pointer-events:none; background:var(--ink); color:var(--page); padding:6px 9px; border-radius:5px; font-size:13px; white-space:pre-line; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Superstore sales dashboard</h1>
+  <p>Tableau's Superstore sample data, 2014 to 2017. The company is fictional.</p>
+  <div class="bar" id="tabs" role="group" aria-label="Dashboard"></div>
+  <div class="bar" id="filters"></div>
+  <div id="view"></div>
+</main>
+<div id="tip" hidden></div>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const { names, columns } = JSON.parse(document.getElementById("data").textContent);
+const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const YEARS = [...new Set(columns.Year)].sort();
+const rows = columns.Sales.map((sales, i) => ({
+  sales, profit: columns.Profit[i], discount: columns.Discount[i], order: columns.Order[i],
+  Year: columns.Year[i], month: columns.Month[i] - 1,
+  ...Object.fromEntries(Object.keys(names).map(key => [key, names[key][columns[key][i]]])),
+}));
+
+const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+const money = value => (value < 0 ? "-$" : "$") + compact.format(Math.abs(value));
+const percent = value => (100 * value).toFixed(1) + "%";
+const sum = (list, key) => list.reduce((total, row) => total + row[key], 0);
+const margin = list => list.length ? sum(list, "profit") / sum(list, "sales") : 0;
+const orderCount = list => new Set(list.map(row => row.order)).size;
+
+const state = { view: "Overview", Year: "All", Region: "All", Segment: "All", Category: "All" };
+
+function filtered(overrides = {}) {
+  const active = { ...state, ...overrides };
+  return rows.filter(row => ["Year", "Region", "Segment", "Category"]
+    .every(key => active[key] === "All" || String(row[key]) === String(active[key])));
+}
+
+function groupBy(list, key) {
+  const groups = new Map();
+  for (const row of list) {
+    if (!groups.has(row[key])) groups.set(row[key], []);
+    groups.get(row[key]).push(row);
+  }
+  return groups;
+}
+
+const ranked = (list, key, measure) =>
+  [...groupBy(list, key)].map(([name, group]) => [name, measure(group)]).sort((a, b) => b[1] - a[1]);
+
+function table(headers, body) {
+  const line = (cells, tag) => `<tr>${cells.map(cell => `<${tag}>${cell}</${tag}>`).join("")}</tr>`;
+  return `<details><summary>Show as table</summary><table>${line(headers, "th")}${body.map(r => line(r, "td")).join("")}</table></details>`;
+}
+
+const card = (title, body) => `<section class="card"><h2>${title}</h2>${body}</section>`;
+const tiles = items => `<div class="tiles">${items.map(([label, value]) =>
+  `<div class="card tile"><p>${label}</p><b>${value}</b></div>`).join("")}</div>`;
+
+function bars(title, data, format = money) {
+  if (!data.length) return card(title, "<p>No orders match these filters.</p>");
+  const values = data.map(item => item[1]);
+  const low = Math.min(0, ...values), range = Math.max(0, ...values) - low || 1;
+  const body = data.map(([name, value]) => {
+    const left = 100 * (Math.min(value, 0) - low) / range, width = 100 * Math.abs(value) / range;
+    return `<div class="row" data-tip="${name}: ${format(value)}"><span>${name}</span><span class="track">
+      <span class="fill ${value < 0 ? "loss" : ""}" style="left:${left}%;width:${width}%"></span></span><span>${format(value)}</span></div>`;
+  }).join("");
+  return card(title, body);
+}
+
+function niceStep(range) {
+  const power = 10 ** Math.floor(Math.log10(range / 4));
+  return [1, 2, 5, 10].map(n => n * power).find(step => range / step <= 5);
+}
+
+function lines(title, series, format = money) {
+  const all = series.flatMap(item => item.values).filter(value => value !== null);
+  if (!all.length) return card(title, "<p>No orders match these filters.</p>");
+  const step = niceStep((Math.max(0, ...all) - Math.min(0, ...all)) || 1);
+  const low = Math.floor(Math.min(0, ...all) / step) * step, high = Math.ceil(Math.max(0, ...all) / step) * step || step;
+  const x = i => 48 + i * 46, y = value => 200 - 180 * (value - low) / (high - low);
+  let svg = "";
+  for (let value = low; value <= high + step / 2; value += step)
+    svg += `<line x1="48" x2="554" y1="${y(value)}" y2="${y(value)}" stroke="var(--line)"/><text x="40" y="${y(value) + 4}" text-anchor="end">${format(value)}</text>`;
+  MONTHS.forEach((month, i) => svg += `<text x="${x(i)}" y="222" text-anchor="middle">${month}</text>`);
+  for (const { color, values } of series) {
+    let path = "", drawing = false;
+    values.forEach((value, i) => {
+      if (value !== null) path += `${drawing ? "L" : "M"}${x(i)},${y(value)}`;
+      drawing = value !== null;
+    });
+    svg += `<path d="${path}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>`;
+    values.forEach((value, i) => { if (value !== null) svg += `<circle cx="${x(i)}" cy="${y(value)}" r="3" fill="${color}"/>`; });
+  }
+  const show = value => value === null ? "no orders" : format(value);
+  MONTHS.forEach((month, i) => svg += `<rect x="${x(i) - 23}" y="10" width="46" height="200" fill="transparent"
+    data-tip="${month}\n${series.map(s => `${s.name}: ${show(s.values[i])}`).join("\n")}"/>`);
+  const legend = series.length > 1 ? `<p>${series.map(s => `<span class="key" style="background:${s.color}"></span>${s.name}`).join("")}</p>` : "";
+  return card(title, `${legend}<svg viewBox="0 0 566 230" role="img" aria-label="${title}">${svg}</svg>` +
+    table(["Month", ...series.map(s => s.name)], MONTHS.map((month, i) => [month, ...series.map(s => show(s.values[i]))])));
+}
+
+function monthly(list, measure) {
+  const groups = groupBy(list, "month");
+  return MONTHS.map((_, i) => groups.has(i) ? measure(groups.get(i)) : null);
+}
+
+const discountBand = row => row.discount === 0 ? "No discount" : row.discount <= 0.2 ? "Up to 20%"
+  : row.discount <= 0.4 ? "21% to 40%" : "Over 40%";
+
+const grid = (...cards) => `<div class="grid">${cards.join("")}</div>`;
+const salesOf = list => sum(list, "sales"), profitOf = list => sum(list, "profit");
+
+const VIEWS = {
+  Overview: list => tiles([["Sales", money(salesOf(list))], ["Profit", money(profitOf(list))], ["Profit margin", percent(margin(list))],
+      ["Orders", orderCount(list).toLocaleString("en-US")]]) +
+    grid(lines("Sales by month", [{ name: "Sales", color: "var(--blue)", values: monthly(list, salesOf) }]),
+      bars("Sales by category", ranked(list, "Category", salesOf))),
+  Regions: list => grid(bars("Sales by region", ranked(list, "Region", salesOf)),
+    bars("Profit margin by region", ranked(list, "Region", margin), percent),
+    bars("Ten largest states by sales", ranked(list, "State", salesOf).slice(0, 10)),
+    bars("Ten least profitable states", ranked(list, "State", profitOf).reverse().slice(0, 10))),
+  Segments: list => grid(bars("Sales by segment", ranked(list, "Segment", salesOf)),
+    bars("Profit by segment", ranked(list, "Segment", profitOf)),
+    bars("Average order value by segment", ranked(list, "Segment", group => salesOf(group) / orderCount(group))),
+    bars("Profit margin by segment", ranked(list, "Segment", margin), percent)),
+  Products: list => grid(bars("Sales by sub-category", ranked(list, "Sub-Category", salesOf)),
+    bars("Profit by sub-category", ranked(list, "Sub-Category", profitOf))),
+  "Year on year": () => {
+    const year = state.Year === "All" ? YEARS.at(-1) : Number(state.Year);
+    const now = filtered({ Year: year }), before = filtered({ Year: year - 1 });
+    const change = measure => before.length ? `${measure(now) >= measure(before) ? "▲" : "▼"} ${percent(Math.abs(measure(now) / measure(before) - 1))}` : "no earlier year";
+    const compare = measure => [{ name: String(year), color: "var(--blue)", values: monthly(now, measure) },
+      ...(before.length ? [{ name: String(year - 1), color: "var(--orange)", values: monthly(before, measure) }] : [])];
+    return tiles([[`Sales, ${year}`, money(salesOf(now))], ["Change in sales", change(salesOf)],
+        [`Profit, ${year}`, money(profitOf(now))], ["Orders, change", change(orderCount)]]) +
+      grid(lines("Sales against the year before", compare(salesOf)), lines("Profit against the year before", compare(profitOf)));
+  },
+  Profitability: list => {
+    const bands = groupBy(list.map(row => ({ ...row, band: discountBand(row) })), "band");
+    const order = ["No discount", "Up to 20%", "21% to 40%", "Over 40%"].filter(band => bands.has(band));
+    return grid(bars("Profit margin by discount given", order.map(band => [band, margin(bands.get(band))]), percent),
+      bars("Total profit by discount given", order.map(band => [band, profitOf(bands.get(band))])),
+      lines("Profit margin by month", [{ name: "Margin", color: "var(--blue)", values: monthly(list, margin) }], percent),
+      bars("Profit margin by category", ranked(list, "Category", margin), percent));
+  },
+};
+
+function render() {
+  document.getElementById("view").innerHTML = VIEWS[state.view](filtered());
+  document.querySelectorAll("#tabs button").forEach(button => button.setAttribute("aria-pressed", button.textContent === state.view));
+}
+
+document.getElementById("tabs").innerHTML = Object.keys(VIEWS).map(name => `<button type="button">${name}</button>`).join("");
+document.getElementById("tabs").addEventListener("click", event => {
+  if (event.target.matches("button")) { state.view = event.target.textContent; render(); }
+});
+const options = { Year: YEARS, Region: names.Region, Segment: names.Segment, Category: names.Category };
+document.getElementById("filters").innerHTML = Object.entries(options).map(([key, values]) =>
+  `<label>${key}<select data-key="${key}">${["All", ...values].map(value => `<option>${value}</option>`).join("")}</select></label>`).join("");
+document.getElementById("filters").addEventListener("change", event => { state[event.target.dataset.key] = event.target.value; render(); });
+
+const tip = document.getElementById("tip");
+document.addEventListener("pointermove", event => {
+  const target = event.target.closest?.("[data-tip]");
+  tip.hidden = !target;
+  if (!target) return;
+  tip.textContent = target.dataset.tip;
+  tip.style.left = Math.min(event.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px";
+  tip.style.top = Math.max(8, event.clientY - tip.offsetHeight - 10) + "px";
+});
+render();
+</script>
+</body>
+</html>
